@@ -143,7 +143,8 @@ export async function POST(req: Request) {
         { role: "user", content: text },
       ],
       model: "", 
-      max_completion_tokens: 50,
+      model: "", 
+      max_completion_tokens: 500,
     });
 
     const content = completion.choices[0].message.content?.trim() || "";
@@ -220,7 +221,9 @@ export async function POST(req: Request) {
         
         fullPrompt: `[System Prompt]\n${extractionSystemPrompt}\n\n[Input]\n${text}\n\n[Extracted Keyword]\n${keyword}\n\n[Embedding Search]\nModel: ${embeddingDeployment}\nTop Score: ${topMatch.score.toFixed(4)}\nItems Scanned: ${cache.length}\nSearch Type: In-Memory`,
         rawLlmResponse: content,
-        llmLatency: llmLatency 
+        extractedKeyword: keyword, 
+        llmLatency: llmLatency,
+        modelName: process.env.AZURE_OPENAI_DEPLOYMENT_NAME // Return the model/deployment name
     });
 
   } catch (error: any) {

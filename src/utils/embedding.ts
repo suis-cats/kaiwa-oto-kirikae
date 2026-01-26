@@ -1,4 +1,4 @@
-export function cosineSimilarity(vecA: number[], vecB: number[]): number {
+export function cosineSimilarity(vecA: number[] | Float32Array, vecB: number[] | Float32Array): number {
   if (vecA.length !== vecB.length) {
     throw new Error("Vectors must have the same length");
   }
@@ -8,9 +8,11 @@ export function cosineSimilarity(vecA: number[], vecB: number[]): number {
   let normB = 0;
 
   for (let i = 0; i < vecA.length; i++) {
-    dotProduct += vecA[i] * vecB[i];
-    normA += vecA[i] * vecA[i];
-    normB += vecB[i] * vecB[i];
+    const valA = vecA[i];
+    const valB = vecB[i];
+    dotProduct += valA * valB;
+    normA += valA * valA;
+    normB += valB * valB;
   }
 
   if (normA === 0 || normB === 0) {

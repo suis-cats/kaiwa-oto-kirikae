@@ -63,14 +63,17 @@ export default function TestPage() {
               // Actually our API logic logs it. 
               // Let's just show full detail.
               
-              let keyword = "See details";
-              try {
-                  // Attempt hacky parse or just rely on display
-                  if (data.rawLlmResponse) {
-                       const parsed = JSON.parse(data.rawLlmResponse);
-                       if (parsed.recommendations) keyword = parsed.recommendations[0];
-                  }
-              } catch {}
+              // Use extractedKeyword if available, otherwise fallback to parsing logic
+              let keyword = data.extractedKeyword || "See details";
+              
+              if (!data.extractedKeyword) {
+                  try {
+                      if (data.rawLlmResponse) {
+                           const parsed = JSON.parse(data.rawLlmResponse);
+                           if (parsed.recommendations) keyword = parsed.recommendations[0];
+                      }
+                  } catch {}
+              }
 
               setManualSearchResult({
                   status: 'success',
@@ -299,9 +302,19 @@ export default function TestPage() {
                                 const el = document.getElementById('manual-search-input') as HTMLInputElement;
                                 if (el && el.value) runManualSearch(el.value);
                             }}
-                            className="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded shadow-sm transition whitespace-nowrap"
+                            disabled={manualSearchResult?.status === 'running'}
+                            className="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded shadow-sm transition whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
                         >
-                            Search
+                            {manualSearchResult?.status === 'running' ? (
+                                <div className="flex flex-col items-center">
+                                    <span className="flex items-center gap-2">
+                                        <Loader2 className="w-4 h-4 animate-spin" /> Searching...
+                                    </span>
+                                    <span className="text-[9px] font-normal opacity-90">
+                                        (May take time on first load)
+                                    </span>
+                                </div>
+                            ) : "Search"}
                         </button>
                     </div>
 

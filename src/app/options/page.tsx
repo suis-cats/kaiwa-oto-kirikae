@@ -175,7 +175,7 @@ export default function OptionsPage() {
                     placeholder="Enter system instructions for FSD50K Mode..."
                   />
                   <p className="text-xs text-gray-500">
-                    Used to extract keywords for Embedding Search. <strong>Request English keywords</strong> for better matching with FSD50K labels.
+                     Used to extract keywords for Embedding Search. <strong>Request English keywords</strong> for better matching with FSD50K labels.
                   </p>
               </div>
             </section>

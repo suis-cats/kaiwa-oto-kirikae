@@ -5,7 +5,7 @@ import { useSpeechRecognition } from "@/hooks/useSpeechRecognition";
 import { TranscriptionView, LogEntry } from "@/components/TranscriptionView";
 import { AnalysisLog, AnalysisEntry } from "@/components/AnalysisLog";
 import { PromptManager, PromptData } from "@/components/PromptManager";
-import { Mic, MicOff, RotateCcw, Clock, Music, Settings } from "lucide-react";
+import { Mic, MicOff, RotateCcw, Clock, Music, Settings, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useRouter } from "next/navigation";
 
@@ -117,10 +117,17 @@ export default function Home() {
       router.push("/history");
   };
 
+  // Debug Info State
+  const [debugInfo, setDebugInfo] = useState<{
+      id: string;
+      status: 'idle' | 'running' | 'success' | 'error';
+      steps: { name: string; status: 'pending'|'success'|'error'; detail?: string; time?: number }[];
+      details?: any;
+      error?: string;
+  } | null>(null);
+
   // Audio Recommendation Logic
   const handleRecommendAudio = async () => {
-      // Reconstruct full conversation history from logs + current unconfirmed text
-      // textBufferRef is transient (cleared periodically), so we must rely on transcriptionLogs for full history.
       const fullHistory = transcriptionLogs.map(log => log.text).join(" ");
       const combinedContext = (fullHistory + " " + interimText).trim();
 
@@ -131,11 +138,28 @@ export default function Home() {
 
       setIsAnalyzing(true);
       const pressTime = Date.now();
-      const pressTimeStr = new Date(pressTime).toLocaleTimeString("ja-JP") + "." + new Date(pressTime).getMilliseconds();
+      
+      // Initialize Detailed Steps
+      // We will update these progressively
+      const initialSteps = [
+          { name: "1. User Input", status: 'success' as const, detail: `"${combinedContext.slice(0, 30)}..." (${combinedContext.length} chars)` },
+          { name: "2. System Prompt", status: 'pending' as const, detail: "Loading..." },
+          { name: "3. GPT Analysis", status: 'pending' as const, detail: "Generating keyword..." },
+          { name: "4. Keyword Output", status: 'pending' as const, detail: "Waiting..." },
+          { name: "5. Embedding Input", status: 'pending' as const, detail: "Waiting..." },
+          { name: "6. Embedding Search", status: 'pending' as const, detail: "Waiting..." },
+          { name: "7. Selected Audio", status: 'pending' as const, detail: "Waiting..." },
+          { name: "8. Audio Playback", status: 'pending' as const, detail: "Waiting..." },
+      ];
+
+      setDebugInfo({
+          id: crypto.randomUUID(),
+          status: 'running',
+          steps: initialSteps
+      });
 
       try {
           // 1. Get Recommendation
-          // Check Settings for Mode
           let apiEndpoint = "/api/recommend-audio";
           let systemPrompt = undefined;
 
@@ -149,39 +173,79 @@ export default function Home() {
               }
           } catch(e) { console.error("Error reading settings", e); }
 
-          console.log(`Using API Endpoint: ${apiEndpoint}`);
-
           const recRes = await fetch(apiEndpoint, {
               method: "POST",
               body: JSON.stringify({ 
                   text: combinedContext,
-                  systemPrompt: systemPrompt // Pass the configured prompt
+                  systemPrompt: systemPrompt
               }),
               headers: { "Content-Type": "application/json" }
           });
           
           const responseArrivedTime = Date.now();
-          if (!recRes.ok) throw new Error("Recommendation failed");
-          const recData = await recRes.json();
-          const topAudio = recData.recommendations[0]; // Top 1
+          const apiLatency = responseArrivedTime - pressTime;
+          const json = await recRes.json();
+
+          if (!recRes.ok) throw new Error(json.error || json.message || "Recommendation failed");
+          
+          const recData = json;
+          const keyword = recData.extractedKeyword || "N/A";
+          const llmResponseSummary = (recData.rawLlmResponse || "").slice(0, 50) + "...";
+          const topAudio = recData.recommendations?.[0];
+
+          setDebugInfo(prev => {
+              if (!prev) return null;
+              const newSteps = [...prev.steps];
+              
+              // 1. System Prompt (Update with actual used prompt snippet)
+              newSteps[1] = { name: "System Prompt", status: 'success', detail: (systemPrompt || "Default").slice(0, 30) + "..." };
+
+              // 3. GPT Analysis
+              newSteps[2] = { name: "3. GPT Analysis", status: 'success', detail: `API Call (${recData.modelName || 'Unknown'})`, time: recData.llmLatency };
+              
+              // 4. Keyword Output
+              newSteps[3] = { name: "4. Keyword Output", status: 'success', detail: `"${keyword}"` };
+              
+              // 5. Embedding Input
+              newSteps[4] = { name: "5. Embedding Input", status: 'success', detail: `"${keyword}"` };
+              
+              // 6. Embedding Search
+              const searchTimeApprox = Math.max(0, apiLatency - (recData.llmLatency || 0));
+              newSteps[5] = { name: "6. Embedding Search", status: 'success', detail: `Score: ${topAudio?.score?.toFixed(4) ?? 'N/A'}`, time: searchTimeApprox };
+              
+              // 7. Selected Audio
+              if (topAudio) {
+                 newSteps[6] = { name: "7. Selected Audio", status: 'success', detail: `${topAudio.name} (ID: ${topAudio.file_title})` };
+              } else {
+                 newSteps[6] = { name: "7. Selected Audio", status: 'error', detail: "No recommendation found" };
+              }
+              
+              // 8. Playback - Loading
+              newSteps[7] = { name: "8. Audio Playback", status: 'pending', detail: "Loading audio stream..." };
+
+              return { ...prev, steps: newSteps };
+          });
+
           
           if (topAudio && topAudio.file_title) {
               // 2. Play Audio
               const audioUrl = `/api/serve-audio?file=${topAudio.file_title}`;
               const audio = new Audio(audioUrl);
               
-              // Wait for play to actually start to measure 'time until sound'
-              // or just measure until we call play()
               await audio.play();
               
               const soundStartTime = Date.now();
+              const playbackLatency = soundStartTime - responseArrivedTime;
 
-              // Calculate Latencies
-              const apiTurnaround = responseArrivedTime - pressTime; // Time until JSON received
-              const processingAndPlayDelay = soundStartTime - responseArrivedTime; // Time to process and start play
-              const totalLatency = soundStartTime - pressTime; // Total time from press to sound
+              // Update Playback Status to Success
+              setDebugInfo(prev => {
+                  if (!prev) return null;
+                  const newSteps = [...prev.steps];
+                  newSteps[7] = { name: "8. Audio Playback", status: 'success', detail: "Playing", time: playbackLatency };
+                  return { ...prev, status: 'success', steps: newSteps };
+              });
 
-              // 3. Log
+              // Log ...
               const timestamp = new Date().toLocaleTimeString("ja-JP");
               setAudioLogs(prev => [{
                   id: crypto.randomUUID(),
@@ -189,33 +253,28 @@ export default function Home() {
                   input: combinedContext.slice(0, 50) + "...",
                   name: topAudio.name,
                   file_title: topAudio.file_title,
-                  
-                  // Detailed Logs
-                  fullInput: combinedContext,
-                  fullPrompt: recData.fullPrompt,
-                  rawLlmResponse: recData.rawLlmResponse,
-
-                  // Detailed Timings
                   timings: {
-                      pressTime: pressTimeStr,
-                      responseArrivedTime: new Date(responseArrivedTime).toLocaleTimeString("ja-JP") + "." + new Date(responseArrivedTime).getMilliseconds(),
-                      soundStartTime: new Date(soundStartTime).toLocaleTimeString("ja-JP") + "." + new Date(soundStartTime).getMilliseconds(),
-                      
-                      llmLatency: recData.llmLatency, // Server-side measurement
-                      apiTurnaround, // Client perceived API time
-                      totalLatency // Total user perceived latency
+                      llmLatency: recData.llmLatency,
+                      apiTurnaround: apiLatency, 
+                      totalLatency: soundStartTime - pressTime 
                   },
-                  
                   type: 'audio'
               }, ...prev]);
 
           } else {
+              setDebugInfo(prev => prev ? { ...prev, status: 'error', error: "No audio recommended" } : null);
               alert("No suitable audio found.");
           }
 
-      } catch (e) {
+      } catch (e: any) {
           console.error("Audio recommendation error", e);
-          alert("Failed to recommend audio.");
+          setDebugInfo(prev => prev ? { 
+              ...prev, 
+              status: 'error', 
+              error: e.message || e.toString(),
+              steps: prev.steps.map(s => s.status === 'pending' ? { ...s, status: 'error', detail: 'Aborted' } : s)
+          } : null);
+          alert(`Failed to recommend audio: ${e.message}`);
       } finally {
           setIsAnalyzing(false);
       }
@@ -224,59 +283,44 @@ export default function Home() {
   // Periodic Analysis Logic
     useEffect(() => {
     if (!isListening) return;
-
-    // Check settings immediately and inside interval to respect changes
     const checkSettings = () => {
         try {
             const settings = JSON.parse(localStorage.getItem("transcription-app-settings") || "{}");
-            // If explicit false, disable. Default true (undefined is true-ish for safety? No, let's look for explicit property or default behavior)
-            // DEFAULT_SETTINGS had it as true.
             return settings.periodicAnalysisEnabled !== false; 
         } catch { return true; }
     };
 
     const intervalId = setInterval(async () => {
-      if (!checkSettings()) return; // Skip if disabled
-
+      if (!checkSettings()) return; 
       const currentBuffer = textBufferRef.current.trim();
-      
       if (currentBuffer.length === 0) return;
-
+      
+      // Periodic logic kept simple, does not update debug table to avoid spam
       const textToAnalyze = currentBuffer;
       textBufferRef.current = ""; 
-
-      if (textToAnalyze.length < 5) return; // Reduced threshold slightly
+      if (textToAnalyze.length < 5) return; 
 
       setIsAnalyzing(true);
       try {
         const res = await fetch("/api/analyze", {
           method: "POST",
-          body: JSON.stringify({ 
-              text: textToAnalyze,
-              prompt: activePrompt?.content // Pass custom prompt
-          }),
+          body: JSON.stringify({ text: textToAnalyze, prompt: activePrompt?.content }),
           headers: { "Content-Type": "application/json" },
         });
-        
         if (res.ok) {
             const data = await res.json();
-            const timestamp = new Date().toLocaleTimeString("ja-JP");
             setAnalysisLogs(prev => [...prev, {
                 id: crypto.randomUUID(),
-                timestamp,
+                timestamp: new Date().toLocaleTimeString("ja-JP"),
                 content: data.result
             }]);
         }
-      } catch (e) {
-        console.error("Analysis failed", e);
-      } finally {
-        setIsAnalyzing(false);
-      }
-
+      } catch (e) { console.error("Analysis failed", e); } 
+      finally { setIsAnalyzing(false); }
     }, 10000); 
 
     return () => clearInterval(intervalId);
-  }, [isListening, activePrompt]); // Added activePrompt dependency
+  }, [isListening, activePrompt]); 
 
   return (
     <main className="flex flex-col h-screen w-full bg-gray-100 text-gray-900 font-sans p-4 gap-4 overflow-hidden">
@@ -296,57 +340,19 @@ export default function Home() {
          </div>
 
          <div className="flex gap-4">
-             <button
-                onClick={() => router.push("/history")}
-                className="flex items-center gap-2 px-4 py-2 rounded border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 transition"
-                title="View History"
-             >
-                <Clock className="w-4 h-4" />
-                History
+             <button onClick={() => router.push("/history")} className="flex items-center gap-2 px-4 py-2 rounded border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 transition" title="View History">
+                <Clock className="w-4 h-4" /> History
              </button>
-
-             <button
-                onClick={handleReset}
-                className="flex items-center gap-2 px-4 py-2 rounded border border-gray-300 bg-gray-50 hover:bg-gray-100 text-gray-700 transition"
-                title="Reset Session"
-             >
-                <RotateCcw className="w-4 h-4" />
-                Reset
+             <button onClick={handleReset} className="flex items-center gap-2 px-4 py-2 rounded border border-gray-300 bg-gray-50 hover:bg-gray-100 text-gray-700 transition" title="Reset Session">
+                <RotateCcw className="w-4 h-4" /> Reset
              </button>
-
-             <button
-                onClick={isListening ? stopListening : startListening}
-                className={cn(
-                  "flex items-center gap-2 px-6 py-2 rounded font-medium shadow-sm transition min-w-[140px] justify-center",
-                  isListening 
-                    ? "bg-red-600 hover:bg-red-700 text-white border border-red-700" 
-                    : "bg-blue-600 hover:bg-blue-700 text-white border border-blue-700"
-                )}
-              >
-                {isListening ? (
-                  <>
-                    <MicOff className="w-4 h-4" /> Stop Rec
-                  </>
-                ) : (
-                  <>
-                    <Mic className="w-4 h-4" /> Start Rec
-                  </>
-                )}
+             <button onClick={isListening ? stopListening : startListening} className={cn("flex items-center gap-2 px-6 py-2 rounded font-medium shadow-sm transition min-w-[140px] justify-center", isListening ? "bg-red-600 hover:bg-red-700 text-white border border-red-700" : "bg-blue-600 hover:bg-blue-700 text-white border border-blue-700")}>
+                {isListening ? <><MicOff className="w-4 h-4" /> Stop Rec</> : <><Mic className="w-4 h-4" /> Start Rec</>}
               </button>
-
-              <button
-                onClick={handleEndSession}
-                className="flex items-center gap-2 px-4 py-2 rounded border border-gray-300 bg-gray-800 hover:bg-gray-900 text-white transition ml-2"
-                title="Go to History"
-             >
+              <button onClick={handleEndSession} className="flex items-center gap-2 px-4 py-2 rounded border border-gray-300 bg-gray-800 hover:bg-gray-900 text-white transition ml-2" title="Go to History">
                 End Session
              </button>
-
-             <button
-                onClick={() => router.push("/options")}
-                className="p-2 text-gray-400 hover:text-gray-600 transition"
-                title="Settings"
-             >
+             <button onClick={() => router.push("/options")} className="p-2 text-gray-400 hover:text-gray-600 transition" title="Settings">
                  <Settings className="w-5 h-5" />
              </button>
          </div>
@@ -357,11 +363,7 @@ export default function Home() {
         
         {/* Left: Transcription */}
         <section className="flex-1 min-w-0 flex flex-col">
-            <TranscriptionView 
-                logs={transcriptionLogs} 
-                interimText={interimText} 
-                isListening={isListening} 
-            />
+            <TranscriptionView logs={transcriptionLogs} interimText={interimText} isListening={isListening} />
         </section>
 
       {/* Right Column: Analysis & Controls */}
@@ -375,49 +377,86 @@ export default function Home() {
                 disabled={isAnalyzing || !transcriptionLogs.length}
                 className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded shadow-sm flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed transition"
             >
-                {isAnalyzing ? "Processing..." : (
-                    <>
-                        <Music className="w-5 h-5" /> 
-                        Recommend & Play Audio
-                    </>
+                {isAnalyzing ? (
+                   <div className="flex flex-col items-center">
+                       <span className="flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Processing...</span>
+                       <span className="text-[10px] font-normal opacity-80 animate-pulse">(Initial load may take ~1-2 mins)</span>
+                   </div>
+                ) : (
+                    <><Music className="w-5 h-5" /> Recommend & Play Audio</>
                 )}
             </button>
          </div>
+
+         {/* Detailed Process Table */}
+         {debugInfo && (
+             <div className="bg-white p-3 rounded border border-gray-200 shadow-sm text-xs overflow-hidden">
+                 <div className="flex justify-between items-center mb-2 text-gray-700 font-bold border-b pb-1">
+                     <span>Processing Details</span>
+                     <span className={cn(
+                         "px-2 py-0.5 rounded text-[10px] uppercase",
+                         debugInfo.status === 'success' ? "bg-green-100 text-green-700" :
+                         debugInfo.status === 'error' ? "bg-red-100 text-red-700" :
+                         "bg-blue-100 text-blue-700"
+                     )}>
+                         {debugInfo.status}
+                     </span>
+                 </div>
+                 
+                 <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                        <thead>
+                            <tr className="bg-gray-50 text-gray-500 border-b">
+                                <th className="py-1 px-2 font-medium">Step / Item</th>
+                                <th className="py-1 px-2 font-medium">Value / Result</th>
+                                <th className="py-1 px-2 font-medium text-right w-16">Time</th>
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-100">
+                            {debugInfo.steps.map((step, i) => (
+                                <tr key={i} className={cn(
+                                    step.status === 'error' ? "bg-red-50" : "",
+                                    "hover:bg-gray-50 transition-colors"
+                                )}>
+                                    <td className="py-1.5 px-2 align-top text-gray-600 font-medium whitespace-nowrap">
+                                        {step.name}
+                                    </td>
+                                    <td className="py-1.5 px-2 align-top text-gray-800 break-all font-mono text-[11px]">
+                                        {step.status === 'pending' ? (
+                                            <span className="flex items-center gap-1 text-gray-400">
+                                                <Loader2 className="w-3 h-3 animate-spin" /> ...
+                                            </span>
+                                        ) : (
+                                            step.detail
+                                        )}
+                                    </td>
+                                    <td className="py-1.5 px-2 align-top text-right text-gray-400 font-mono text-[10px]">
+                                        {step.time ? `${step.time}ms` : '-'}
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                 </div>
+
+                 {debugInfo.error && (
+                     <div className="mt-2 p-2 bg-red-50 text-red-600 border border-red-100 rounded text-[11px] font-mono whitespace-pre-wrap">
+                         <strong>Error:</strong> {debugInfo.error}
+                     </div>
+                 )}
+             </div>
+         )}
 
          {/* Analysis Log (Bottom) */}
          <section className="flex-1 min-h-0 flex flex-col gap-2 overflow-hidden">
             <h3 className="text-sm font-semibold text-gray-500 uppercase tracking-wider shrink-0">Analysis & Audio</h3>
             <div className="flex-1 overflow-y-auto space-y-3 pr-1">
-                {/* Combined list of Analysis and Audio Logs, sorted by timestamp could be better, but for now specific lists or mixed */}
-                {/* Let's just stack analysis logs for now as per previous design, maybe inject audio logs? 
-                    Actually, user might want to see them separate or distinct. 
-                    Let's use the existing AnalysisLog component but maybe allow it to render different types if we change it,
-                    OR just render audio logs here simply.
-                */}
-                
-                {/* Merging lists for display is complex without unified type. 
-                    Let's just show AnalysisLogs as before, and maybe a separate "Last Played Audio" or interleave them.
-                    For simplicity and robustness, let's keep AnalysisLog as is, and maybe show Audio actions in a list below or above?
-                    Actually, let's put them in the same container.
-                */}
-                
                 {[...analysisLogs, ...audioLogs].sort((a, b) => a.timestamp.localeCompare(b.timestamp)).map((log) => (
-                    <div key={log.id} className={cn(
-                        "p-3 rounded border text-sm",
-                        (log as any).type === 'audio' 
-                            ? "bg-indigo-50 border-indigo-200" 
-                            : "bg-white border-gray-200"
-                    )}>
+                    <div key={log.id} className={cn("p-3 rounded border text-sm", (log as any).type === 'audio' ? "bg-indigo-50 border-indigo-200" : "bg-white border-gray-200")}>
                         <div className="flex justify-between items-center mb-1">
-                            <span className={cn(
-                                "text-xs font-mono",
-                                (log as any).type === 'audio' ? "text-indigo-500" : "text-gray-400"
-                            )}>{log.timestamp}</span>
-                            {(log as any).type === 'audio' && (
-                                <span className="text-[10px] bg-indigo-100 text-indigo-700 px-1.5 py-0.5 rounded">Audio</span>
-                            )}
+                            <span className={cn("text-xs font-mono", (log as any).type === 'audio' ? "text-indigo-500" : "text-gray-400")}>{log.timestamp}</span>
+                            {(log as any).type === 'audio' && <span className="text-[10px] bg-indigo-100 text-indigo-700 px-1.5 py-0.5 rounded">Audio</span>}
                         </div>
-                        
                         {(log as any).type === 'audio' ? (
                             <div className="space-y-1">
                                 <p className="font-semibold text-indigo-900">Played: {(log as any).name}</p>
@@ -426,9 +465,7 @@ export default function Home() {
                                     <p>Total: {(log as any).timings.totalLatency}ms</p>
                                 </div>
                             </div>
-                        ) : (
-                            <p className="text-gray-800 whitespace-pre-wrap">{log.content}</p>
-                        )}
+                        ) : <p className="text-gray-800 whitespace-pre-wrap">{log.content}</p>}
                     </div>
                 ))}
             </div>
