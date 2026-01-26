@@ -57,15 +57,19 @@ export function useSpeechRecognition({
     };
 
     recognition.onerror = (event: SpeechRecognitionErrorEvent) => {
+      if (event.error === "no-speech" || event.error === "aborted") {
+          // Just silence/aborted, ignore without logging
+          return;
+      }
+      
       console.error("Speech recognition error", event.error);
+      
       if (event.error === "not-allowed") {
          setError("Microphone access denied.");
          isExplicitlyStopped.current = true; // Stop trying
          setIsListening(false);
-      } else if (event.error === "no-speech") {
-          // Just silence, ignore
       } else {
-         // Other errors, might want to stop or retry depending on severity
+         // Other errors
       }
     };
 

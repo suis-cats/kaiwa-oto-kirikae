@@ -46,7 +46,14 @@ export async function GET(req: Request) {
                searchName += '.wav'; // Assume wav for FSD50K
           }
           
+          
           filePath = findFile(fsd50kPath, searchName);
+          
+          if (filePath) {
+              console.log(`Found audio: ${filePath}`);
+          } else {
+              console.log(`Audio not found in: ${fsd50kPath}`);
+          }
       }
       
       // Fallback: Check local audio folder (legacy)

@@ -3,6 +3,8 @@
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronLeft, Trash2, Calendar, Clock, Download, Edit2, Check, X, Copy } from "lucide-react";
+import { ProcessTable } from "@/components/ProcessTable";
+import { JsonViewer } from "@/components/JsonViewer";
 
 export default function HistoryPage() {
   const router = useRouter();
@@ -201,35 +203,26 @@ export default function HistoryPage() {
                               </div>
                           </div>
 
+
+
+// ...
+
                           {/* Col 3: Audio Logs (Wider & Detailed) */}
                           <div className="space-y-4 bg-white p-4 rounded-lg shadow-sm border border-gray-200 overflow-y-auto">
                               <h3 className="font-bold text-gray-700 border-b pb-2 sticky top-0 bg-white">Audio Recommendation Logs</h3>
                               <div className="space-y-4">
                                   {(selectedSession.audioLogs || []).map((log: any) => (
-                                      <div key={log.id} className="p-4 border rounded-md bg-indigo-50/30 border-indigo-100 shadow-sm">
-                                           <div className="flex justify-between items-center mb-2">
-                                               <p className="font-bold text-indigo-900 text-lg">{log.name}</p>
-                                               <span className="font-mono text-xs text-indigo-500 bg-indigo-50 px-2 py-1 rounded border border-indigo-100">
-                                                   {log.timestamp}
-                                               </span>
-                                           </div>
-                                           
-                                           <div className="flex gap-4 text-xs font-mono text-gray-600 mb-3 bg-white p-2 rounded border border-indigo-50">
-                                               <div><span className="text-gray-400">LLM:</span> <span className="font-bold">{log.timings?.llmLatency}ms</span></div>
-                                               <div><span className="text-gray-400">Total:</span> <span className="font-bold">{log.timings?.totalLatency}ms</span></div>
-                                           </div>
-                                           
-                                           <details className="text-xs group">
-                                               <summary className="cursor-pointer text-indigo-600 hover:text-indigo-800 font-bold select-none flex items-center gap-1 p-1 hover:bg-indigo-50 rounded transition w-fit">
-                                                   ▶ Show Full Details
-                                               </summary>
-                                               <div className="mt-3 space-y-4 px-1">
-                                                   <DetailSection title="Context Input" content={log.fullInput} />
-                                                   <DetailSection title="Full Prompt" content={log.fullPrompt} />
-                                                   <DetailSection title="Raw Response" content={log.rawLlmResponse} isJson />
-                                               </div>
-                                           </details>
-                                      </div>
+                                      <ProcessTable 
+                                        key={log.id} 
+                                        log={log} 
+                                        // No replay in history for now, or we can add it if API route supports just file serving without context
+                                        // Usually safe to add replay if the file exists on server
+                                        onReplay={(l) => {
+                                            const audio = new Audio(`/api/serve-audio?file=${l.file_title}`);
+                                            audio.play().catch(e => alert("Replay failed (File might be moved)"));
+                                        }}
+                                        defaultExpanded={false}
+                                      />
                                   ))}
                                   {(!selectedSession.audioLogs || selectedSession.audioLogs.length === 0) && (
                                      <p className="text-gray-400 text-sm italic">No audio logs.</p>
@@ -249,7 +242,13 @@ export default function HistoryPage() {
   );
 }
 
-function DetailSection({ title, content, isJson = false }: { title: string, content: string, isJson?: boolean }) {
+interface DetailSectionProps {
+    title: string;
+    content: string;
+    isJson?: boolean;
+}
+
+function DetailSection({ title, content, isJson = false }: DetailSectionProps) {
     const handleCopy = (e: React.MouseEvent) => {
         e.stopPropagation();
         navigator.clipboard.writeText(content);
@@ -269,18 +268,13 @@ function DetailSection({ title, content, isJson = false }: { title: string, cont
                  </button>
             </div>
             
-            <div className={`
-                bg-white p-2 rounded border border-gray-200 text-gray-700 text-xs font-mono
-                max-h-[300px] overflow-y-auto whitespace-pre-wrap break-all
-            `}>
-                {isJson ? (
-                    // Try to format JSON if it looks like one
-                    <pre>{(() => {
-                        try { return JSON.stringify(JSON.parse(content), null, 2); }
-                        catch { return content; }
-                    })()}</pre>
-                ) : content}
-            </div>
+            {isJson ? (
+                <JsonViewer data={content} className="max-h-[300px] overflow-y-auto" initialExpanded={false} />
+            ) : (
+                <div className="bg-white p-2 rounded border border-gray-200 text-gray-700 text-xs font-mono max-h-[300px] overflow-y-auto whitespace-pre-wrap break-all">
+                    {content}
+                </div>
+            )}
         </div>
     );
 }

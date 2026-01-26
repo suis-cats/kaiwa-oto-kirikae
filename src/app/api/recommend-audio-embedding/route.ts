@@ -16,12 +16,12 @@ const deployment = process.env.AZURE_OPENAI_DEPLOYMENT_NAME;
 const embeddingDeployment = process.env.AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME || "text-embedding-3-large";
 
 const CACHE_FILE_PATH = path.join(process.cwd(), "data", "embeddings-cache_title_only_prod_20260126_183204.json");
-
-export const maxDuration = 300; // Allow 5 minutes for initial load if needed
+const METADATA_FILE_PATH = path.join(process.cwd(), "data", "50kdata", "merged_clips_info_FSD50K.csv");
 
 // Global Cache definition to persist across invocations in dev mode
 const globalForCache = global as unknown as { 
     embeddingCache: { id: string; embedding: number[] | Float32Array; metadata?: any }[] | null,
+    metadataMap: Map<string, string> | null,
     isCacheLoading: boolean,
     loadedCount: number
 };
@@ -29,8 +29,54 @@ const globalForCache = global as unknown as {
 // Singleton pattern for cache
 if (globalForCache.embeddingCache === undefined) {
     globalForCache.embeddingCache = null;
+    globalForCache.metadataMap = null;
     globalForCache.isCacheLoading = false;
     globalForCache.loadedCount = 0;
+}
+
+// Function to load metadata
+async function ensureMetadataLoaded(): Promise<void> {
+    if (globalForCache.metadataMap && globalForCache.metadataMap.size > 0) return;
+
+    console.log("Loading metadata from disk...");
+    try {
+        if (!fs.existsSync(METADATA_FILE_PATH)) {
+            console.warn(`Metadata file not found at: ${METADATA_FILE_PATH}`);
+            globalForCache.metadataMap = new Map();
+            return;
+        }
+
+        const fileContent = fs.readFileSync(METADATA_FILE_PATH, 'utf-8');
+        const map = new Map<string, string>();
+        
+        fileContent.split('\n').forEach(line => {
+            // Simple CSV parser: id,title
+            // Handles cases where title might have commas if quoted, but strictly specifically for this dataset
+            // The sample showed: 425873,water baltic sea... 
+            // We can just split by first comma.
+            const firstComma = line.indexOf(',');
+            if (firstComma === -1) return;
+            
+            const id = line.substring(0, firstComma).trim();
+            let title = line.substring(firstComma + 1).trim();
+            
+            // Remove quotes if present
+            if (title.startsWith('"') && title.endsWith('"')) {
+                title = title.substring(1, title.length - 1);
+            }
+            
+            if (id && title && id !== 'id') {
+                map.set(id, title);
+            }
+        });
+
+        globalForCache.metadataMap = map;
+        console.log(`Loaded metadata for ${map.size} items.`);
+
+    } catch (e) {
+        console.error("Failed to load metadata:", e);
+        globalForCache.metadataMap = new Map();
+    }
 }
 
 // Function to load cache
@@ -49,10 +95,10 @@ async function ensureCacheLoaded(): Promise<void> {
     globalForCache.isCacheLoading = true;
     globalForCache.loadedCount = 0;
     
+    // Kick off metadata load in parallel or sequence
+    ensureMetadataLoaded().catch(e => console.error(e)); // Fire and forget or await? Safer to await in main flow if critical.
+    
     const tempCache: { id: string; embedding: number[] | Float32Array; metadata?: any }[] = [];
-
-    // Don't await strictly here if we want to allow background loading while returning status?
-    // But for the search API (POST), we MUST avail.
     
     try {
         if (!fs.existsSync(CACHE_FILE_PATH)) {
@@ -106,6 +152,11 @@ export async function GET(req: Request) {
         if (!globalForCache.embeddingCache && !globalForCache.isCacheLoading) {
             ensureCacheLoaded().catch(e => console.error("Background load failed:", e));
         }
+    } else if (searchParams.get('unload') === 'true') {
+        globalForCache.embeddingCache = null;
+        globalForCache.metadataMap = null;
+        globalForCache.loadedCount = 0;
+        console.log("Cache unloaded by request.");
     }
 
     return NextResponse.json({
@@ -128,50 +179,91 @@ export async function POST(req: Request) {
         endpoint, apiKey, apiVersion, deployment: embeddingDeployment 
     });
 
+    console.log(`[Debug] AZURE_OPENAI_DEPLOYMENT_NAME is ${process.env.AZURE_OPENAI_DEPLOYMENT_NAME ? "SET" : "MISSING"} (${process.env.AZURE_OPENAI_DEPLOYMENT_NAME})`);
+
     const startTime = Date.now();
 
     // 1. Keyword Extraction
+    let keyword = "";
     const chatClient = new AzureOpenAI({
         endpoint, apiKey, apiVersion: "2024-05-01-preview", deployment: process.env.AZURE_OPENAI_DEPLOYMENT_NAME
     });
 
-    const extractionSystemPrompt = systemPrompt || "入力された会話文脈から、雰囲気に合ったBGMや効果音を検索するための検索キーワードを1つだけ生成してください。具体的すぎる名詞よりは、'楽しい', '悲しい', 'テクノロジー', '自然' などの雰囲気やジャンルを表す言葉が望ましいです。出力はキーワードのみの文字列にしてください。";
+    // Check if systemPrompt is provided. If not, skip LLM and use text as keyword.
+    // Declare content here to be available in return scope
+    let content = "";
+    
+    if (systemPrompt && systemPrompt.trim() !== "") {
+        const extractionSystemPrompt = systemPrompt;
+        let completion;
+        let finishReason = "";
 
-    const completion = await chatClient.chat.completions.create({
-      messages: [
-        { role: "system", content: extractionSystemPrompt },
-        { role: "user", content: text },
-      ],
-      model: "", 
-      model: "", 
-      max_completion_tokens: 500,
-    });
+        try {
+            console.log(`Calling Azure OpenAI with deployment: ${process.env.AZURE_OPENAI_DEPLOYMENT_NAME}`);
+            completion = await chatClient.chat.completions.create({
+                messages: [
+                    { role: "system", content: extractionSystemPrompt },
+                    { role: "user", content: `Context:\n${text}` },
+                ],
+                model: process.env.AZURE_OPENAI_DEPLOYMENT_NAME || "", 
+                max_completion_tokens: 2500,
+                response_format: { type: "json_object" }
+            });
 
-    const content = completion.choices[0].message.content?.trim() || "";
-    let keyword = content;
+            const choice = completion.choices[0];
+            content = choice.message.content?.trim() || "";
+            finishReason = choice.finish_reason;
 
-    try {
-        const jsonMatch = content.match(/\{[\s\S]*\}/);
-        const jsonStr = jsonMatch ? jsonMatch[0] : content;
-        
-        const parsed = JSON.parse(jsonStr);
-        if (parsed.recommendations && Array.isArray(parsed.recommendations) && parsed.recommendations.length > 0) {
-            keyword = parsed.recommendations[0];
-            console.log(`Parsed keyword from JSON: ${keyword}`);
+            if (finishReason === 'content_filter') {
+                 return NextResponse.json({ 
+                    error: "Content Filter Triggered (Finish Reason)", 
+                    message: "Azure OpenAI blocked the generation.",
+                    rawResponse: content 
+                }, { status: 400 });
+            }
+
+        } catch (llmError: any) {
+             console.error("LLM Call Failed:", llmError);
+             return NextResponse.json({ 
+                error: "LLM Generation Failed (Check Deployment Name?)", 
+                details: llmError.message,
+                model: process.env.AZURE_OPENAI_DEPLOYMENT_NAME 
+            }, { status: 500 });
         }
-    } catch (e) {
-        console.log("Response was not valid JSON, using raw content as keyword.");
+
+        try {
+            const parsed = JSON.parse(content);
+            if (parsed.keywords && Array.isArray(parsed.keywords) && parsed.keywords.length > 0) {
+                keyword = parsed.keywords[0];
+            } else if (parsed.recommendations && Array.isArray(parsed.recommendations)) {
+                 keyword = parsed.recommendations[0]; // Backward compat
+            }
+        } catch (e) {
+            console.log("JSON Parse failed, trying raw text cleanup...");
+             if (content.length < 50) {
+                 keyword = content.replace(/[{"}\[\]]/g, "").trim();
+            }
+        }
+        
+    } else {
+        // Direct mode: No system prompt, use input text directly
+        console.log("No systemPrompt provided. Using input text as keyword directly.");
+        keyword = text;
     }
 
     if (!keyword) {
-        console.warn("Keyword extraction returned empty. Using original text.");
-        keyword = text;
+        // Fallback or error if still empty (e.g. LLM failed to produce keyword)
+         return NextResponse.json({ 
+            error: "Keyword extraction failed or result empty", 
+            debug: "No keyword derived from input."
+        }, { status: 500 });
     }
 
     const llmLatency = Date.now() - startTime;
     console.log("Extracted Keyword for Embedding:", keyword);
 
     // 2. Generate Embedding
+    const embedStartTime = Date.now();
     console.log(`Generating embedding for keyword: '${keyword}'`);
     let vector: number[];
     try {
@@ -185,10 +277,13 @@ export async function POST(req: Request) {
         console.error("Embedding generation failed:", embedError);
         return NextResponse.json({ error: "Embedding API Failed", details: embedError.message }, { status: 500 });
     }
+    const embeddingLatency = Date.now() - embedStartTime;
 
     // 3. Search using Cache
+    const searchStartTime = Date.now();
     console.log("Ensuring cache is loaded...");
     await ensureCacheLoaded();
+    await ensureMetadataLoaded();
     
     if (!globalForCache.embeddingCache) {
         return NextResponse.json({ error: "Cache failed to load" }, { status: 500 });
@@ -208,28 +303,63 @@ export async function POST(req: Request) {
             topMatch = { id: item.id, score, metadata: item.metadata };
         }
     }
+    const searchLatency = Date.now() - searchStartTime;
     
     if (topMatch.score === -1) {
          return NextResponse.json({ error: "No matches found in cache" }, { status: 404 });
     }
 
+    const titleFound = globalForCache.metadataMap?.get(topMatch.id) || "";
+
     return NextResponse.json({
         recommendations: [{
-            file_title: topMatch.id, 
-            name: `(FSD50K) ID:${topMatch.id} Score:${topMatch.score.toFixed(4)}`
+            file_title: topMatch.id, // Keeping ID here as 'file_title' for compat, or should I switch? UI expects ID probably. 
+            id: topMatch.id,
+            title: titleFound, // New Field
+            name: `(FSD50K) ID:${topMatch.id} Score:${topMatch.score.toFixed(4)}`, 
+            score: topMatch.score
         }],
         
-        fullPrompt: `[System Prompt]\n${extractionSystemPrompt}\n\n[Input]\n${text}\n\n[Extracted Keyword]\n${keyword}\n\n[Embedding Search]\nModel: ${embeddingDeployment}\nTop Score: ${topMatch.score.toFixed(4)}\nItems Scanned: ${cache.length}\nSearch Type: In-Memory`,
-        rawLlmResponse: content,
+        fullPrompt: systemPrompt ? `[System Prompt]\n${systemPrompt}\n\n[User Input]\nContext:\n${text}` : `[Direct Keyword Search]\nInput: ${text}`,
+        rawLlmResponse: systemPrompt ? (typeof content !== 'undefined' ? content : "") : "(Skipped LLM)",
         extractedKeyword: keyword, 
-        llmLatency: llmLatency,
-        modelName: process.env.AZURE_OPENAI_DEPLOYMENT_NAME // Return the model/deployment name
+        modelName: process.env.AZURE_OPENAI_DEPLOYMENT_NAME,
+        
+        debugInfo: {
+            embeddingModel: embeddingDeployment,
+            topScore: topMatch.score.toFixed(4),
+            itemsScanned: cache.length,
+            searchType: "In-Memory"
+        },
+        
+        // Timings
+        timings: {
+            llm: llmLatency,
+            embedding: embeddingLatency,
+            search: searchLatency,
+            total: Date.now() - startTime
+        }
     });
 
   } catch (error: any) {
     console.error("Error in recommend-audio-embedding:", error);
+    if (error.response) {
+       console.error("OpenAI Response Data:", JSON.stringify(error.response.data, null, 2));
+    } else {
+       console.error("Full Error Object:", JSON.stringify(error, null, 2));
+    }
+    
+    // Check for Azure Content Filter Error
+    if (error.status === 400 && (error.code === 'content_filter' || error?.error?.code === 'content_filter')) {
+        return NextResponse.json({
+            error: "Content Filter Triggered",
+            message: "The input text triggered Azure OpenAI's content safety filter.",
+            details: error.error?.message || error.message || "No specific message"
+        }, { status: 400 });
+    }
+
     return NextResponse.json(
-      { error: "Internal Server Error", details: error.message },
+      { error: "Audio Recommendation Error", details: error.message },
       { status: 500 }
     );
   }

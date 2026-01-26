@@ -39,20 +39,7 @@ export async function POST(req: Request) {
             finalPrompt = `${prompt}\n\n【会話テキスト】\n${text}`;
         }
     } else {
-        // Hardcoded Default (Fallback only)
-        finalPrompt = `
-        【指示】
-        あなたは会話の内容を分析するAIアシスタントです。
-        ユーザーから提供された会話テキストを読み、重要なキーワードを重要度順に上位5つ抽出してください。
-        
-        回答は必ず以下のJSON形式のみで行ってください。それ以外の文章は含めないでください。
-        {
-          "keywords": ["キーワード1", "キーワード2", "キーワード3", "キーワード4", "キーワード5"]
-        }
-
-        【会話テキスト】
-        ${text}
-        `;
+        return NextResponse.json({ message: "Missing prompt in request" }, { status: 400 });
     }
 
     console.log("--- Sending Request to Azure OpenAI ---");
@@ -75,7 +62,7 @@ export async function POST(req: Request) {
         console.warn("⚠️ Received empty content from AI");
     }
 
-    return NextResponse.json({ result });
+    return NextResponse.json({ result, debugPrompt: finalPrompt });
   } catch (error: any) {
     console.error("OpenAI API Error:", error);
     // Return the actual error message to the client for debugging
