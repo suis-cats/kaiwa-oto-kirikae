@@ -169,7 +169,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const { text, systemPrompt } = await req.json();
+    const { text, systemPrompt, theme } = await req.json();
 
     if (!endpoint || !apiKey) {
         return NextResponse.json({ error: "Azure config missing" }, { status: 500 });
@@ -185,6 +185,9 @@ export async function POST(req: Request) {
 
     // 1. Keyword Extraction
     let keyword = "";
+    let candidates: string[] = [];
+    let themeDebugInfo = {};
+
     const chatClient = new AzureOpenAI({
         endpoint, apiKey, apiVersion: "2024-05-01-preview", deployment: process.env.AZURE_OPENAI_DEPLOYMENT_NAME
     });
@@ -194,7 +197,6 @@ export async function POST(req: Request) {
     let content = "";
     
     if (systemPrompt && systemPrompt.trim() !== "") {
-        const extractionSystemPrompt = systemPrompt;
         let completion;
         let finishReason = "";
 
@@ -202,7 +204,7 @@ export async function POST(req: Request) {
             console.log(`Calling Azure OpenAI with deployment: ${process.env.AZURE_OPENAI_DEPLOYMENT_NAME}`);
             completion = await chatClient.chat.completions.create({
                 messages: [
-                    { role: "system", content: extractionSystemPrompt },
+                    { role: "system", content: systemPrompt },
                     { role: "user", content: `Context:\n${text}` },
                 ],
                 model: process.env.AZURE_OPENAI_DEPLOYMENT_NAME || "", 
@@ -233,13 +235,74 @@ export async function POST(req: Request) {
 
         try {
             const parsed = JSON.parse(content);
-            if (parsed.keywords && Array.isArray(parsed.keywords) && parsed.keywords.length > 0) {
-                keyword = parsed.keywords[0];
+            // candidates assigned to outer variable
+
+
+            if (parsed.keywords && Array.isArray(parsed.keywords)) {
+                candidates = parsed.keywords;
             } else if (parsed.recommendations && Array.isArray(parsed.recommendations)) {
-                 keyword = parsed.recommendations[0]; // Backward compat
+                 candidates = parsed.recommendations;
+            } else if (parsed.keyword) {
+                candidates = [parsed.keyword];
             }
+
+            if (theme) {
+                // --- THEME FILTERING LOGIC ---
+                console.log(`Theme Mode Active. Theme: "${theme}". Candidates: ${candidates.length}`);
+                
+                // Embed Theme + All Candidates
+                const textsToEmbed = [theme, ...candidates];
+                // Note: Azure OpenAI Embeddings has a limit on inputs array size (usually 16 or 2048 depending on model). 
+                // 10 keywords + 1 theme is fine. But we should be safe.
+                
+                const embedRes = await client.embeddings.create({
+                    input: textsToEmbed,
+                    model: embeddingDeployment
+                });
+
+                const allEmbeddings = embedRes.data.map(d => d.embedding);
+                const themeVector = allEmbeddings[0]; // First one is theme
+                const candidateVectors = allEmbeddings.slice(1);
+
+                // Calculate similarities
+                const scoredCandidates = candidates.map((cand, idx) => {
+                    const sim = cosineSimilarity(themeVector, candidateVectors[idx]);
+                    return { keyword: cand, score: sim };
+                });
+
+                // Filter (0.3 <= sim < 0.4)
+                const filtered = scoredCandidates.filter(c => c.score >= 0.3 && c.score < 0.4);
+                
+                themeDebugInfo = {
+                    theme,
+                    allKeywords: candidates,
+                    scoredCandidates,
+                    filteredCandidates: filtered
+                };
+                
+                console.log("Theme Filtering Results:", JSON.stringify(filtered));
+
+                if (filtered.length > 0) {
+                    // Select Highest Score
+                    filtered.sort((a, b) => b.score - a.score); // Descending sort
+                    const selected = filtered[0];
+                    keyword = selected.keyword;
+                    console.log(`Selected highest scoring keyword: ${keyword} (Score: ${selected.score.toFixed(4)})`);
+                } else {
+                    // Fallback strategies? 
+                    console.log("No keywords matched theme filter (0.3-0.4). Falling back to first candidate.");
+                    if (candidates.length > 0) keyword = candidates[0];
+                }
+
+            } else {
+                // Legacy Mode: Just take the first one
+                if (candidates.length > 0) {
+                   keyword = candidates[0]; 
+                }
+            }
+
         } catch (e) {
-            console.log("JSON Parse failed, trying raw text cleanup...");
+            console.log("JSON Parse failed or processing error", e);
              if (content.length < 50) {
                  keyword = content.replace(/[{"}\[\]]/g, "").trim();
             }
@@ -262,7 +325,13 @@ export async function POST(req: Request) {
     const llmLatency = Date.now() - startTime;
     console.log("Extracted Keyword for Embedding:", keyword);
 
-    // 2. Generate Embedding
+    // 2. Generate Embedding (If not already generated during theme step)
+    // Actually we technically already have the embedding for the selected keyword in the `candidateVectors` list if theme mode was used.
+    // But to keep code simple and robust (and since reusing vectors from above loop requires careful index tracking), 
+    // re-embedding a single keyword is cheap enough and safer for now. 
+    // Optimization: If theme mode, find the vector in `candidateVectors`. 
+    // Let's re-embed for simplicity to ensure `vector` variable is cleanly set.
+    
     const embedStartTime = Date.now();
     console.log(`Generating embedding for keyword: '${keyword}'`);
     let vector: number[];
@@ -338,7 +407,9 @@ export async function POST(req: Request) {
             embedding: embeddingLatency,
             search: searchLatency,
             total: Date.now() - startTime
-        }
+        },
+        themeDebug: theme ? themeDebugInfo : undefined,
+        allCandidates: candidates || []
     });
 
   } catch (error: any) {

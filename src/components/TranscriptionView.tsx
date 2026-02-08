@@ -16,27 +16,16 @@ interface TranscriptionViewProps {
 }
 
 export function TranscriptionView({ logs, interimText, isListening }: TranscriptionViewProps) {
-  const bottomRef = useRef<HTMLDivElement>(null);
+  // Auto-scroll removed to allow full page scrolling without hijacking
+  // const bottomRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [logs, interimText]);
+  // useEffect(() => {
+  //   bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  // }, [logs, interimText]);
 
   return (
-    <div className="flex flex-col h-full bg-white border border-gray-300 rounded-md shadow-sm overflow-hidden">
-      <div className="p-4 border-b border-gray-200 bg-gray-50 flex justify-between items-center">
-        <h2 className="text-lg font-semibold text-gray-800">
-          Transcription Log
-        </h2>
-        {isListening && (
-            <div className="flex items-center gap-2 px-2 py-1 rounded bg-red-100 border border-red-200">
-                <div className="w-2 h-2 bg-red-500 rounded-full animate-pulse"></div>
-                <span className="text-xs font-medium text-red-700">Rec</span>
-            </div>
-        )}
-      </div>
-      
-      <div className="flex-1 overflow-y-auto p-4 space-y-2">
+    <div className="flex flex-col w-full bg-white">
+      <div className="p-4 space-y-2">
         {logs.length === 0 && !interimText && (
           <div className="h-full flex items-center justify-center text-gray-400 italic">
             Waiting for speech input...
@@ -64,7 +53,7 @@ export function TranscriptionView({ logs, interimText, isListening }: Transcript
             </p>
           </div>
         )}
-        <div ref={bottomRef} />
+        {/* <div ref={bottomRef} /> */}
       </div>
     </div>
   );

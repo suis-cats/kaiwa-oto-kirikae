@@ -1,24 +1,32 @@
 import { Mic, MicOff, RotateCcw, Clock, Settings, FlaskConical } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useRouter } from "next/navigation";
+import { SpeakerSelect } from "@/components/SpeakerSelect";
+import { MicrophoneSelect } from "@/components/MicrophoneSelect";
 
 interface HeaderProps {
+    title?: string;
     isListening: boolean;
     error: string | null;
     startListening: () => void;
     stopListening: () => void;
     handleReset: () => void;
     handleEndSession: () => void;
+    
+    // New Props
+    selectedSpeakerId?: string;
+    onSpeakerChange?: (id: string) => void;
 }
 
-export function Header({ isListening, error, startListening, stopListening, handleReset, handleEndSession }: HeaderProps) {
+export function Header(props: HeaderProps) {
+    const { title, isListening, error, startListening, stopListening, handleReset, handleEndSession, selectedSpeakerId, onSpeakerChange } = props;
     const router = useRouter();
 
     return (
         <header className="flex justify-between items-center bg-white border border-gray-300 p-4 rounded-md shadow-sm shrink-0">
              <div>
                 <h1 className="text-xl font-bold text-gray-800">
-                   Conversation Analysis Research
+                   {title || "Conversation Analysis Research"}
                 </h1>
                 <p className="text-xs text-gray-500">
                    System Status: <span className={isListening ? "text-green-600 font-bold" : "text-gray-400"}>
@@ -28,7 +36,33 @@ export function Header({ isListening, error, startListening, stopListening, hand
                 </p>
              </div>
     
-             <div className="flex gap-4">
+             <div className="flex gap-4 items-center">
+                 <SpeakerSelect 
+                    currentDeviceId={props.selectedSpeakerId}
+                    onDeviceChange={props.onSpeakerChange}
+                 />
+
+                 <MicrophoneSelect onDeviceChange={() => {
+                     // If listening, restart it to pick up new mic
+                     if (isListening) {
+                         handleReset(); // Reset is safest way to fully re-init
+                         // Ideally we just restart, but handleReset clears logs too which might be annoying.
+                         // Let's just stop and let user start, OR utilize stopListening/startListening if exposed.
+                         // For now, handleReset is passed, let's just trigger a stop/start cycle if possible, 
+                         // or just let the user know they might need to restart.
+                         // Taking the "onDeviceChange" prop literally:
+                         // Simple approach: Alert user or just log.
+                         // Better: stop and start. But Header only has props.
+                         // Let's assume handleReset is too destructive.
+                         // Let's pass a dedicated handleMicChange if we want perfect behavior,
+                         // but for now, just calling stopListening() if active might be better?
+                         // Actually, standard behavior: Select mic -> Browser switches.
+                         // Explicitly restart might correspond to "Stop Rec" -> "Start Rec".
+                         // Let's just do nothing visually destructive (like reset logs) but maybe stop listening.
+                         stopListening();
+                     }
+                 }} />
+
                  <button onClick={() => router.push("/history")} className="flex items-center gap-2 px-4 py-2 rounded border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 transition" title="View History">
                     <Clock className="w-4 h-4" /> History
                  </button>

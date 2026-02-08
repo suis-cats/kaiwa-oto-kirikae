@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { ChevronLeft, Trash2, Calendar, Clock, Download, Edit2, Check, X, Copy } from "lucide-react";
+import { ChevronLeft, Trash2, Calendar, Clock, Download, Edit2, Check, X, Copy, ExternalLink } from "lucide-react";
 import { ProcessTable } from "@/components/ProcessTable";
 import { JsonViewer } from "@/components/JsonViewer";
 
@@ -68,6 +68,17 @@ export default function HistoryPage() {
       document.body.appendChild(downloadAnchorNode); // required for firefox
       downloadAnchorNode.click();
       downloadAnchorNode.remove();
+  };
+
+  const handleViewResult = () => {
+      if (!selectedSession) return;
+
+      sessionStorage.setItem("current-session-transcription", JSON.stringify(selectedSession.transcriptionLogs || []));
+      sessionStorage.setItem("current-session-analysis", JSON.stringify(selectedSession.analysisLogs || []));
+      sessionStorage.setItem("current-session-audio", JSON.stringify(selectedSession.audioLogs || []));
+      sessionStorage.setItem("current-session-id", selectedSession.id);
+      
+      router.push("/result");
   };
 
   return (
@@ -169,6 +180,13 @@ export default function HistoryPage() {
                                 title="Download as JSON"
                               >
                                   <Download className="w-4 h-4" /> Export JSON
+                              </button>
+                               <button
+                                onClick={handleViewResult}
+                                className="flex items-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded text-sm transition"
+                                title="Open in Result View"
+                              >
+                                  <ExternalLink className="w-4 h-4" /> View as Result
                               </button>
                           </div>
                       </div>

@@ -11,6 +11,8 @@ interface ControlPanelProps {
     setActivePrompt: (data: PromptData | null) => void;
     handleRecommendAudio: () => void;
     handleReplay: (log: ProcessLog) => void;
+    theme: string;
+    setTheme: (theme: string) => void;
 }
 
 export function ControlPanel({ 
@@ -20,13 +22,27 @@ export function ControlPanel({
     analysisLogs, 
     setActivePrompt, 
     handleRecommendAudio, 
-    handleReplay 
+    handleReplay,
+    theme,
+    setTheme
 }: ControlPanelProps) {
     return (
         <div className="flex-1 min-w-0 flex flex-col gap-4 min-h-0">
              {/* Prompt Manager (Top) */}
              <div className="shrink-0 z-20 space-y-2">
                 <PromptManager onPromptSelect={setActivePrompt} />
+
+                {/* Theme Input */}
+                <div className="flex flex-col gap-1">
+                    <label className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Search Theme (Optional)</label>
+                    <input 
+                        type="text" 
+                        value={theme}
+                        onChange={(e) => setTheme(e.target.value)}
+                        placeholder="e.g. Sadness, Morning, Energetic..."
+                        className="w-full px-3 py-2 text-sm border border-gray-300 rounded focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+                    />
+                </div>
                 
                 <button
                     onClick={handleRecommendAudio}

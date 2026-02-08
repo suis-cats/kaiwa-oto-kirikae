@@ -6,7 +6,7 @@ import { JsonViewer } from "./JsonViewer";
 export type ProcessStep = {
     name: string;
     status: 'pending' | 'success' | 'error';
-    detail?: string;
+    detail?: string | React.ReactNode;
     time?: number;
 };
 
@@ -35,6 +35,10 @@ export type ProcessLog = {
     fullPrompt?: string; 
     rawLlmResponse?: string;
     expectedResponse?: string;
+    
+    // Rich Data for UI Rendering (Serializable)
+    themeDebug?: any;
+    allCandidates?: string[];
 };
 
 interface ProcessTableProps {
@@ -109,7 +113,95 @@ export function ProcessTable({ log, onReplay, isLatest, defaultExpanded = false 
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-50">
-                                {log.steps?.map((step, i) => (
+                                {log.steps?.map((step, i) => {
+                                    // Custom Renderer for Rich Data Steps
+                                    let detailContent: React.ReactNode;
+                                    
+                                    if (step.status === 'pending') {
+                                        detailContent = (
+                                            <span className="flex items-center gap-1 text-gray-400">
+                                                <Loader2 className="w-3 h-3 animate-spin" /> ...
+                                            </span>
+                                        );
+                                    } else {
+                                        // Safety Check: serialized JSX objects from storage cause crash
+                                        const isInvalidObject = typeof step.detail === 'object' && step.detail !== null && !React.isValidElement(step.detail);
+                                        
+                                        if (isInvalidObject) {
+                                            detailContent = "[Result Data]"; // Fallback for bad data
+                                        } else {
+                                            detailContent = (step.detail as React.ReactNode) || '-';
+                                        }
+                                    }
+
+                                    // 1. Keyword Output (Rich View)
+                                    if (step.name === "4. Keyword Output" && step.status === 'success') {
+                                        // Theme Mode
+                                        if (log.themeDebug?.scoredCandidates) {
+                                            const scored = log.themeDebug.scoredCandidates;
+                                            detailContent = (
+                                                <div className="flex flex-col gap-1">
+                                                    <div className="text-[10px] text-gray-500 mb-1">Generated: {scored.length}</div>
+                                                    <div className="max-h-40 overflow-y-auto border border-gray-100 rounded bg-gray-50 p-1">
+                                                        <table className="w-full text-[10px]">
+                                                            <tbody>
+                                                                {scored.map((c: any, idx: number) => {
+                                                                    const isMatch = c.score >= 0.3 && c.score < 0.4;
+                                                                    return (
+                                                                        <tr key={idx} className={`border-b border-gray-200/50 last:border-0 ${isMatch ? 'bg-green-50' : ''}`}>
+                                                                            <td className={`pr-2 font-medium ${isMatch ? 'text-green-700' : ''}`}>{c.keyword}</td>
+                                                                            <td className="text-right text-gray-500 font-mono">{c.score.toFixed(4)}</td>
+                                                                        </tr>
+                                                                    );
+                                                                })}
+                                                            </tbody>
+                                                        </table>
+                                                    </div>
+                                                </div>
+                                            );
+                                        } 
+                                        // Regular Mode
+                                        else if (log.allCandidates && Array.isArray(log.allCandidates)) {
+                                            detailContent = (
+                                                <div className="flex flex-col gap-1">
+                                                    <div className="text-[10px] text-gray-500 mb-1">Generated: {log.allCandidates.length}</div>
+                                                    <div className="max-h-24 overflow-y-auto border border-gray-100 rounded bg-gray-50 p-1">
+                                                        <div className="text-[10px] text-gray-700 font-mono break-words">
+                                                             {log.allCandidates.join(", ") || log.extractedKeyword}
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            );
+                                        }
+                                    }
+
+                                    // 2. Similarity Filter (Rich View)
+                                    if (step.name === "6. Similarity Filter" && step.status === 'success' && log.themeDebug?.filteredCandidates) {
+                                        const filtered = log.themeDebug.filteredCandidates;
+                                        detailContent = (
+                                            <div className="flex flex-col gap-1">
+                                                <div className="text-[10px] text-gray-500 mb-1">Filtered Matches: {filtered.length}</div>
+                                                <div className="max-h-24 overflow-y-auto border border-gray-100 rounded bg-gray-50 p-1">
+                                                    {filtered.length === 0 ? (
+                                                        <div className="text-gray-400 italic">No candidates in 0.3-0.4 range</div>
+                                                    ) : (
+                                                        <table className="w-full text-[10px]">
+                                                            <tbody>
+                                                                {filtered.map((c: any, idx: number) => (
+                                                                    <tr key={idx} className="border-b border-gray-200/50 last:border-0">
+                                                                        <td className="pr-2 font-medium">{c.keyword}</td>
+                                                                        <td className="text-right text-gray-500 font-mono">{c.score.toFixed(4)}</td>
+                                                                    </tr>
+                                                                ))}
+                                                            </tbody>
+                                                        </table>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        );
+                                    }
+
+                                    return (
                                     <tr key={i} className={cn(
                                         step.status === 'error' ? "bg-red-50" : "",
                                         "hover:bg-gray-50 transition-colors"
@@ -118,19 +210,14 @@ export function ProcessTable({ log, onReplay, isLatest, defaultExpanded = false 
                                             {step.name}
                                         </td>
                                         <td className="py-1.5 px-2 align-top text-gray-800 break-all font-mono text-[11px]">
-                                            {step.status === 'pending' ? (
-                                                <span className="flex items-center gap-1 text-gray-400">
-                                                    <Loader2 className="w-3 h-3 animate-spin" /> ...
-                                                </span>
-                                            ) : (
-                                                step.detail || '-'
-                                            )}
+                                            {detailContent}
                                         </td>
                                         <td className="py-1.5 px-2 align-top text-right text-gray-400 font-mono text-[10px]">
                                             {step.time ? `${step.time}ms` : '-'}
                                         </td>
                                     </tr>
-                                ))}
+                                    );
+                                })}
                             </tbody>
                         </table>
                      </div>
